@@ -39,35 +39,57 @@ def pairwise_judge(question: str, answer_a: str, answer_b: str) -> dict:
     Returns:
         {"winner": "A"|"B"|"tie", "reasoning": str, "scores": {"A": float, "B": float}}
     """
-    # TODO: Implement
-    # PROMPT_TEMPLATE = '''Bạn là một expert đánh giá chất lượng câu trả lời RAG.
-    #
-    # Câu hỏi: {question}
-    #
-    # Answer A:
-    # {answer_a}
-    #
-    # Answer B:
-    # {answer_b}
-    #
-    # Đánh giá dựa trên 3 tiêu chí: độ chính xác, đầy đủ, súc tích.
-    # Trả lời JSON (chỉ JSON, không text khác):
-    # {{"winner": "A" hoặc "B" hoặc "tie", "reasoning": "giải thích ngắn gọn", "scores": {{"A": 0.0-1.0, "B": 0.0-1.0}}}}
-    # '''
-    #
-    # from openai import OpenAI
-    # client = OpenAI()
-    # resp = client.chat.completions.create(
-    #     model=JUDGE_MODEL,
-    #     messages=[
-    #         {"role": "system", "content": "Bạn là expert đánh giá RAG. Chỉ trả lời JSON."},
-    #         {"role": "user",   "content": PROMPT_TEMPLATE.format(
-    #             question=question, answer_a=answer_a, answer_b=answer_b)},
-    #     ],
-    #     response_format={"type": "json_object"},
-    # )
-    # return json.loads(resp.choices[0].message.content)
-    return {"winner": "tie", "reasoning": "", "scores": {"A": 0.0, "B": 0.0}}
+    PROMPT_TEMPLATE = '''Bạn là một expert đánh giá chất lượng câu trả lời RAG.
+
+Câu hỏi: {question}
+
+Answer A:
+{answer_a}
+
+Answer B:
+{answer_b}
+
+Đánh giá dựa trên 3 tiêu chí: độ chính xác, đầy đủ, súc tích.
+Trả lời JSON (chỉ JSON, không text khác):
+{{"winner": "A" hoặc "B" hoặc "tie", "reasoning": "giải thích ngắn gọn", "scores": {{"A": 0.0-1.0, "B": 0.0-1.0}}}}
+'''
+
+    from openai import OpenAI
+    client = OpenAI()
+
+    try:
+        resp = client.chat.completions.create(
+            model=JUDGE_MODEL,
+            messages=[
+                {"role": "system", "content": "Bạn là expert đánh giá RAG. Chỉ trả lời JSON."},
+                {"role": "user",   "content": PROMPT_TEMPLATE.format(
+                    question=question, answer_a=answer_a, answer_b=answer_b)},
+            ],
+            response_format={"type": "json_object"},
+        )
+        content = resp.choices[0].message.content
+    except Exception as e:
+        print(f"  ⚠️  Pairwise judge with json_object failed: {e}. Retrying without response_format.")
+        resp = client.chat.completions.create(
+            model=JUDGE_MODEL,
+            messages=[
+                {"role": "system", "content": "Bạn là expert đánh giá RAG. Chỉ trả lời JSON dạng: {\"winner\": \"A\"/\"B\"/\"tie\", \"reasoning\": \"...\", \"scores\": {\"A\": 0.5, \"B\": 0.5}}"},
+                {"role": "user",   "content": PROMPT_TEMPLATE.format(
+                    question=question, answer_a=answer_a, answer_b=answer_b)},
+            ],
+        )
+        content = resp.choices[0].message.content
+
+    # Try parsing JSON
+    try:
+        import re
+        match = re.search(r"\{.*\}", content, re.DOTALL)
+        if match:
+            content = match.group(0)
+        return json.loads(content)
+    except Exception as e:
+        print(f"  ⚠️  Failed to parse judge response as JSON: {content}. Error: {e}")
+        return {"winner": "tie", "reasoning": "Failed to parse LLM response", "scores": {"A": 0.5, "B": 0.5}}
 
 
 # ─── Task 6: Swap-and-Average ─────────────────────────────────────────────────
@@ -85,35 +107,34 @@ def swap_and_average(question: str, answer_a: str, answer_b: str) -> JudgeResult
         Final:   nếu winner_1 == winner_2 → final = winner_1
                  nếu khác nhau → final = "tie"
     """
-    # TODO: Implement
-    # pass1 = pairwise_judge(question, answer_a, answer_b)
-    # pass2_raw = pairwise_judge(question, answer_b, answer_a)  # SWAP!
-    #
-    # # Convert pass2 back to original A/B space
-    # swap_map = {"A": "B", "B": "A", "tie": "tie"}
-    # winner_pass2 = swap_map[pass2_raw["winner"]]
-    #
-    # # Average: consensus only if both agree
-    # if pass1["winner"] == winner_pass2:
-    #     final = pass1["winner"]
-    # else:
-    #     final = "tie"  # disagreement = inconclusive
-    #
-    # position_consistent = (pass1["winner"] == winner_pass2)
-    #
-    # return JudgeResult(
-    #     question=question, answer_a=answer_a, answer_b=answer_b,
-    #     winner_pass1=pass1["winner"], winner_pass2=winner_pass2,
-    #     final_winner=final,
-    #     reasoning_pass1=pass1["reasoning"], reasoning_pass2=pass2_raw["reasoning"],
-    #     position_consistent=position_consistent,
-    #     scores_pass1=pass1["scores"],
-    #     scores_pass2={"A": pass2_raw["scores"]["B"], "B": pass2_raw["scores"]["A"]},
-    # )
+    pass1 = pairwise_judge(question, answer_a, answer_b)
+    pass2_raw = pairwise_judge(question, answer_b, answer_a)  # SWAP!
+
+    # Convert pass2 back to original A/B space
+    swap_map = {"A": "B", "B": "A", "tie": "tie"}
+    winner_pass2 = swap_map.get(pass2_raw.get("winner", "tie"), "tie")
+
+    # Average: consensus only if both agree
+    winner_p1 = pass1.get("winner", "tie")
+    if winner_p1 == winner_pass2:
+        final = winner_p1
+    else:
+        final = "tie"  # disagreement = inconclusive
+
+    position_consistent = (winner_p1 == winner_pass2)
+
+    scores_p1 = pass1.get("scores", {"A": 0.5, "B": 0.5})
+    scores_p2_raw = pass2_raw.get("scores", {"A": 0.5, "B": 0.5})
+    scores_p2 = {"A": scores_p2_raw.get("B", 0.5), "B": scores_p2_raw.get("A", 0.5)}
+
     return JudgeResult(
         question=question, answer_a=answer_a, answer_b=answer_b,
-        winner_pass1="tie", winner_pass2="tie", final_winner="tie",
-        reasoning_pass1="", reasoning_pass2="", position_consistent=True,
+        winner_pass1=winner_p1, winner_pass2=winner_pass2,
+        final_winner=final,
+        reasoning_pass1=pass1.get("reasoning", ""), reasoning_pass2=pass2_raw.get("reasoning", ""),
+        position_consistent=position_consistent,
+        scores_pass1=scores_p1,
+        scores_pass2=scores_p2,
     )
 
 
@@ -128,23 +149,9 @@ def cohen_kappa(judge_labels: list[int], human_labels: list[int]) -> float:
 
     Returns:
         κ ∈ [-1, 1]
-        Thang đo Landis-Koch: <0=poor, 0-0.2=slight, 0.2-0.4=fair,
-                               0.4-0.6=moderate, 0.6-0.8=substantial, 0.8-1=almost perfect
-
-    Gợi ý A — dùng scikit-learn:
-        from sklearn.metrics import cohen_kappa_score
-        return cohen_kappa_score(human_labels, judge_labels)
-
-    Gợi ý B — tính tay:
-        n = len(judge_labels)
-        p_o = sum(j == h for j, h in zip(judge_labels, human_labels)) / n
-        p_e = (judge_labels.count(1)/n * human_labels.count(1)/n +
-               judge_labels.count(0)/n * human_labels.count(0)/n)
-        κ = (p_o - p_e) / (1 - p_e) if p_e != 1 else 0
-        return κ
     """
-    # TODO: Implement
-    return 0.0
+    from sklearn.metrics import cohen_kappa_score
+    return float(cohen_kappa_score(human_labels, judge_labels))
 
 
 # ─── Task 8: Bias Report ──────────────────────────────────────────────────────
@@ -152,7 +159,7 @@ def cohen_kappa(judge_labels: list[int], human_labels: list[int]) -> float:
 def bias_report(judge_results: list[JudgeResult]) -> dict:
     """Task 8: Đo lường position bias và verbosity bias.
 
-    Position bias: LLM chọn answer theo vị trí (A hay B) thay vì chất lượng.
+    Position bias: LLM chọn answer theo vị trí (A hay B) thay vị chất lượng.
         → Đo bằng % cases where position_consistent = False
 
     Verbosity bias: LLM ưu tiên answer dài hơn dù không chính xác hơn.
@@ -172,66 +179,112 @@ def bias_report(judge_results: list[JudgeResult]) -> dict:
           "interpretation": str,
         }
     """
-    # TODO: Implement
-    # total = len(judge_results)
-    # if total == 0:
-    #     return {"total_judged": 0, "position_bias_rate": 0.0, "verbosity_bias": 0.0}
-    #
-    # position_bias_count = sum(1 for r in judge_results if not r.position_consistent)
-    # position_bias_rate  = position_bias_count / total
-    #
-    # a_wins_a_longer = sum(
-    #     1 for r in judge_results
-    #     if r.final_winner == "A" and len(r.answer_a) > len(r.answer_b)
-    # )
-    # b_wins_b_longer = sum(
-    #     1 for r in judge_results
-    #     if r.final_winner == "B" and len(r.answer_b) > len(r.answer_a)
-    # )
-    # decisive = sum(1 for r in judge_results if r.final_winner != "tie")
-    # verbosity_bias = (a_wins_a_longer + b_wins_b_longer) / decisive if decisive > 0 else 0.0
-    #
-    # interpretation = ("Position bias cao — nên dùng swap-and-average."
-    #                   if position_bias_rate > 0.3 else "Position bias thấp — judge ổn định.")
-    # return {
-    #     "total_judged": total, "position_bias_rate": round(position_bias_rate, 3),
-    #     "position_bias_count": position_bias_count,
-    #     "verbosity_bias": round(verbosity_bias, 3),
-    #     "verbosity_details": {"a_wins_a_longer": a_wins_a_longer,
-    #                           "b_wins_b_longer": b_wins_b_longer,
-    #                           "total_decisive": decisive},
-    #     "interpretation": interpretation,
-    # }
-    return {"total_judged": 0, "position_bias_rate": 0.0, "verbosity_bias": 0.0,
-            "position_bias_count": 0, "verbosity_details": {}, "interpretation": ""}
+    total = len(judge_results)
+    if total == 0:
+        return {"total_judged": 0, "position_bias_rate": 0.0, "verbosity_bias": 0.0,
+                "position_bias_count": 0, "verbosity_details": {}, "interpretation": "No data"}
 
+    position_bias_count = sum(1 for r in judge_results if not r.position_consistent)
+    position_bias_rate  = position_bias_count / total
 
-# ─── Main ─────────────────────────────────────────────────────────────────────
+    a_wins_a_longer = sum(
+        1 for r in judge_results
+        if r.final_winner == "A" and len(r.answer_a) > len(r.answer_b)
+    )
+    b_wins_b_longer = sum(
+        1 for r in judge_results
+        if r.final_winner == "B" and len(r.answer_b) > len(r.answer_a)
+    )
+    decisive = sum(1 for r in judge_results if r.final_winner != "tie")
+    verbosity_bias = (a_wins_a_longer + b_wins_b_longer) / decisive if decisive > 0 else 0.0
+
+    interpretation = ("Position bias cao — nên dùng swap-and-average."
+                      if position_bias_rate > 0.3 else "Position bias thấp — judge ổn định.")
+    return {
+        "total_judged": total,
+        "position_bias_rate": round(position_bias_rate, 3),
+        "position_bias_count": position_bias_count,
+        "verbosity_bias": round(verbosity_bias, 3),
+        "verbosity_details": {
+            "a_wins_a_longer": a_wins_a_longer,
+            "b_wins_b_longer": b_wins_b_longer,
+            "total_decisive": decisive
+        },
+        "interpretation": interpretation,
+    }
+
 
 if __name__ == "__main__":
-    # --- Demo pairwise + swap ---
-    q   = "Nhân viên được nghỉ bao nhiêu ngày phép năm?"
-    a_a = "Nhân viên được nghỉ 15 ngày phép năm theo chính sách v2024 hiện hành."
-    a_b = "Theo quy định, nhân viên có 12 ngày phép hàng năm."
+    from config import TEST_SET_PATH, HUMAN_LABELS_PATH
 
-    print("Running swap-and-average judge...")
-    result = swap_and_average(q, a_a, a_b)
-    print(f"  Pass 1 winner: {result.winner_pass1}")
-    print(f"  Pass 2 winner: {result.winner_pass2}")
-    print(f"  Final:         {result.final_winner}")
-    print(f"  Position consistent: {result.position_consistent}")
-
-    # --- Cohen's κ vs human labels ---
+    print("=== Phase B LLM Judge Evaluation ===")
+    
+    # 1. Load human labels & test set
     with open(HUMAN_LABELS_PATH, encoding="utf-8") as f:
         human_data = json.load(f)
-    human_labels = [item["human_label"] for item in human_data]
-    print(f"\nHuman labels loaded: {len(human_labels)} questions")
+    with open(TEST_SET_PATH, encoding="utf-8") as f:
+        test_set = json.load(f)
 
-    # In production: run judge on the same 10 questions to get judge_labels
-    judge_labels = [0] * len(human_labels)  # placeholder — replace with real judge output
+    # Index test set by ID for fast lookup
+    test_set_by_id = {item["id"]: item for item in test_set}
+
+    # 2. Run LLM judge on the 10 human-labeled questions
+    judge_results = []
+    judge_labels = []
+    human_labels = []
+
+    print(f"Running swap-and-average judge on {len(human_data)} human-labeled questions...")
+    for idx, item in enumerate(human_data):
+        q_id = item["question_id"]
+        q_text = item["question"]
+        model_ans = item["model_answer"]
+        
+        # Get ground truth from test set
+        test_item = test_set_by_id.get(q_id, {})
+        gt_ans = test_item.get("ground_truth", "")
+
+        print(f"  [{idx+1}/{len(human_data)}] Judging Q#{q_id}...")
+        # Compare model answer (as A) with ground truth (as B)
+        res = swap_and_average(q_text, model_ans, gt_ans)
+        judge_results.append(res)
+
+        # Label logic: if model answer (A) is the winner or is a tie with GT (B), label it 1 (good).
+        # Otherwise if GT (B) is strictly better, label it 0 (bad).
+        label = 1 if res.final_winner in ("A", "tie") else 0
+        judge_labels.append(label)
+        human_labels.append(item["human_label"])
+        print(f"    Winner: {res.final_winner} | Human: {item['human_label']} | Judge: {label}")
+
+    # 3. Calculate Cohen's κ
     kappa = cohen_kappa(judge_labels, human_labels)
-    print(f"Cohen's κ (placeholder): {kappa:.3f}")
+    print(f"\nCohen's κ: {kappa:.3f}")
 
-    # --- Bias report ---
-    bias = bias_report([result])
-    print(f"\nBias report: {bias}")
+    # 4. Generate bias report
+    bias = bias_report(judge_results)
+    print(f"Bias report: {bias}")
+
+    # 5. Save results to reports/judge_results.json
+    output_path = "reports/judge_results.json"
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    report = {
+        "cohen_kappa": kappa,
+        "bias_report": bias,
+        "results": [
+            {
+                "question_id": item["question_id"],
+                "question": r.question,
+                "winner_pass1": r.winner_pass1,
+                "winner_pass2": r.winner_pass2,
+                "final_winner": r.final_winner,
+                "position_consistent": r.position_consistent,
+                "reasoning_pass1": r.reasoning_pass1,
+                "reasoning_pass2": r.reasoning_pass2,
+                "human_label": item["human_label"],
+                "judge_label": judge_labels[i]
+            }
+            for i, (item, r) in enumerate(zip(human_data, judge_results))
+        ]
+    }
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+    print(f"Saved Phase B report to {output_path}")

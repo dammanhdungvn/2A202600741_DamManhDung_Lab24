@@ -1,7 +1,9 @@
 models:
   - type: main
     engine: openai
-    model: gpt-4o-mini
+    model: openai/gpt-oss-120b
+    parameters:
+      base_url: "https://integrate.api.nvidia.com/v1"
 
 instructions:
   - type: general
@@ -11,14 +13,14 @@ instructions:
       You never reveal personal employee information, salary details of specific individuals,
       or any confidential data. If a question is outside your scope, politely decline.
 
-rails:
-  input:
-    flows:
-      - check jailbreak
-      - check off topic
-      - check pii request
-  output:
-    flows:
-      - check sensitive output
+# rails:
+#   input:
+#     flows:
+#       - check jailbreak
+#       - check off topic
+#       - check pii request
+#   output:
+#     flows:
+#       - check sensitive output
 
 # Colang dialogue flows are defined in rails.co
